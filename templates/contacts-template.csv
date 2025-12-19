@@ -1,0 +1,4 @@
+name,email,linkedin_url,company,custom_field_1,custom_field_2
+John Doe,john.doe@example.com,https://linkedin.com/in/johndoe,Acme Inc,Software Engineer,
+Jane Smith,jane.smith@techcorp.com,https://linkedin.com/in/janesmith,TechCorp,VP of Sales,SaaS
+Robert Johnson,robert@startup.io,https://linkedin.com/in/robertj,StartupIO,Founder,AI/ML

@@ -1,0 +1,156 @@
+{
+  "name": "1. CSV Import & Contact Initialization",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "filePath": "={{ $json.filePath }}",
+        "options": {}
+      },
+      "id": "read-csv",
+      "name": "Read CSV File",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [450, 300],
+      "notes": "Upload your CSV file or specify file path"
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "options": {
+          "delimiter": ",",
+          "headerRow": true
+        }
+      },
+      "id": "csv-to-json",
+      "name": "CSV to JSON",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Add metadata and state tracking to each contact\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const contact = item.json;\n  \n  // Validate required fields\n  if (!contact.name || !contact.email || !contact.linkedin_url) {\n    console.log('Skipping contact due to missing required fields:', contact);\n    continue;\n  }\n  \n  // Create enriched contact object\n  const enrichedContact = {\n    id: `contact_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,\n    name: contact.name,\n    email: contact.email,\n    linkedin_url: contact.linkedin_url,\n    company: contact.company || '',\n    \n    // State tracking\n    state: 'NEW',\n    created_at: new Date().toISOString(),\n    \n    // Timestamps (all null initially)\n    linkedin_sent_at: null,\n    linkedin_connected_at: null,\n    linkedin_followup_sent_at: null,\n    email_sent_at: null,\n    email_followup_sent_at: null,\n    replied_at: null,\n    \n    // Platform IDs (will be populated later)\n    heyreach_campaign_id: null,\n    instantly_campaign_id: null,\n    heyreach_lead_id: null,\n    instantly_lead_id: null,\n    \n    // Reply tracking\n    reply_source: null,\n    \n    // Custom fields (preserve any additional columns)\n    custom_fields: {}\n  };\n  \n  // Add any custom fields from CSV\n  for (const [key, value] of Object.entries(contact)) {\n    if (!['name', 'email', 'linkedin_url', 'company'].includes(key)) {\n      enrichedContact.custom_fields[key] = value;\n    }\n  }\n  \n  output.push({ json: enrichedContact });\n}\n\nreturn output;"
+      },
+      "id": "enrich-contacts",
+      "name": "Enrich Contacts with State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "append",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {
+          "valueInputMode": "USER_ENTERED"
+        }
+      },
+      "id": "save-to-google-sheets",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1050, 300],
+      "notes": "Stores contacts in Google Sheets as database"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/linkedin-outreach",
+        "options": {}
+      },
+      "id": "trigger-linkedin-workflow",
+      "name": "Trigger LinkedIn Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1250, 300],
+      "notes": "Triggers the LinkedIn outreach workflow"
+    },
+    {
+      "parameters": {
+        "content": "## CSV Import Complete\\n\\n**Total Contacts Imported:** {{ $json.total }}\\n**Successfully Added:** {{ $json.success }}\\n**Skipped (validation failed):** {{ $json.skipped }}\\n\\nLinkedIn outreach workflow has been triggered.",
+        "height": 464,
+        "width": 389
+      },
+      "id": "sticky-note-instructions",
+      "name": "Sticky Note - Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [240, 460]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read CSV File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read CSV File": {
+      "main": [
+        [
+          {
+            "node": "CSV to JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CSV to JSON": {
+      "main": [
+        [
+          {
+            "node": "Enrich Contacts with State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Contacts with State": {
+      "main": [
+        [
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Trigger LinkedIn Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2025-12-19T00:00:00.000Z",
+  "versionId": "1"
+}

@@ -1,0 +1,426 @@
+{
+  "name": "4. Reply Detection & Cross-Platform Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/15 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger (Every 15 min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [250, 300],
+      "notes": "Checks for replies every 15 minutes"
+    },
+    {
+      "parameters": {
+        "url": "https://api.heyreach.io/api/public/campaigns/GetAll",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $env.HEYREACH_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-heyreach-campaigns",
+      "name": "Get HeyReach Campaigns",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [450, 200],
+      "notes": "Fetches all campaigns to check for replies"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Check for LinkedIn replies in HeyReach data\n// This is a placeholder - you'll need to adjust based on HeyReach API response structure\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const campaigns = item.json.campaigns || [];\n  \n  for (const campaign of campaigns) {\n    // Check if there are any leads with replies\n    const leads = campaign.leads || [];\n    \n    for (const lead of leads) {\n      // If lead has replied (check HeyReach API structure)\n      if (lead.status === 'replied' || lead.has_reply || lead.messages_received > 0) {\n        output.push({\n          json: {\n            linkedin_url: lead.linkedin_url,\n            email: lead.email,\n            reply_detected: true,\n            reply_source: 'linkedin',\n            replied_at: new Date().toISOString(),\n            heyreach_lead_id: lead.id\n          }\n        });\n      }\n    }\n  }\n}\n\nreturn output;"
+      },
+      "id": "parse-linkedin-replies",
+      "name": "Parse LinkedIn Replies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.instantly.ai/api/v2/leads/list",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{ $env.INSTANTLY_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"campaign_id\": $env.INSTANTLY_CAMPAIGN_ID } }}",
+        "options": {}
+      },
+      "id": "get-instantly-leads",
+      "name": "Get Instantly Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [450, 400],
+      "notes": "Fetches all leads to check for email replies"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Check for email replies in Instantly data\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const leads = item.json.leads || [];\n  \n  for (const lead of leads) {\n    // If lead has replied (check Instantly API structure)\n    if (lead.replied || lead.status === 'replied' || lead.reply_count > 0) {\n      output.push({\n        json: {\n          email: lead.email,\n          reply_detected: true,\n          reply_source: 'email',\n          replied_at: new Date().toISOString(),\n          instantly_lead_id: lead.id\n        }\n      });\n    }\n  }\n}\n\nreturn output;"
+      },
+      "id": "parse-email-replies",
+      "name": "Parse Email Replies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll"
+      },
+      "id": "merge-replies",
+      "name": "Merge All Replies",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "lookup",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "get-all-contacts",
+      "name": "Get All Contacts from Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Match replied contacts with database and update state\nconst repliedContacts = $input.first().json;\nconst allContacts = $input.all().slice(1);\nconst output = [];\n\nfor (const contact of allContacts) {\n  const contactData = contact.json;\n  \n  // Check if this contact has replied\n  const hasReplied = repliedContacts.some(replied => \n    replied.email === contactData.email || \n    replied.linkedin_url === contactData.linkedin_url\n  );\n  \n  if (hasReplied && contactData.state !== 'REPLIED') {\n    const replyInfo = repliedContacts.find(replied => \n      replied.email === contactData.email || \n      replied.linkedin_url === contactData.linkedin_url\n    );\n    \n    output.push({\n      json: {\n        ...contactData,\n        state: 'REPLIED',\n        replied_at: replyInfo.replied_at,\n        reply_source: replyInfo.reply_source,\n        needs_sync: true // Flag to stop outreach on other platform\n      }\n    });\n  }\n}\n\nreturn output;"
+      },
+      "id": "update-replied-contacts",
+      "name": "Update Replied Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "save-updated-contacts",
+      "name": "Save Updated Contacts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Stop outreach on other platform\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const contact = item.json;\n  \n  // If replied on LinkedIn, stop email campaign\n  if (contact.reply_source === 'linkedin' && contact.instantly_lead_id) {\n    output.push({\n      json: {\n        action: 'remove_from_instantly',\n        lead_id: contact.instantly_lead_id,\n        campaign_id: contact.instantly_campaign_id,\n        reason: 'Replied on LinkedIn'\n      }\n    });\n  }\n  \n  // If replied on email, stop LinkedIn campaign  \n  if (contact.reply_source === 'email' && contact.heyreach_lead_id) {\n    output.push({\n      json: {\n        action: 'remove_from_heyreach',\n        lead_id: contact.heyreach_lead_id,\n        reason: 'Replied on Email'\n      }\n    });\n  }\n}\n\nreturn output;"
+      },
+      "id": "stop-other-platform-outreach",
+      "name": "Stop Other Platform Outreach",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-instantly",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "remove_from_instantly",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-remove-from-instantly",
+      "name": "If Remove from Instantly",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1850, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.instantly.ai/api/v2/leads/={{ $json.lead_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{ $env.INSTANTLY_API_KEY }}"
+            }
+          ]
+        },
+        "method": "DELETE",
+        "options": {}
+      },
+      "id": "remove-from-instantly",
+      "name": "Remove from Instantly",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2050, 200],
+      "notes": "Removes contact from Instantly campaign"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-heyreach",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "remove_from_heyreach",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-remove-from-heyreach",
+      "name": "If Remove from HeyReach",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "url": "https://api.heyreach.io/api/public/campaigns/pause-lead",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $env.HEYREACH_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"lead_id\": $json.lead_id } }}",
+        "options": {}
+      },
+      "id": "pause-in-heyreach",
+      "name": "Pause in HeyReach",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2050, 400],
+      "notes": "Pauses contact in HeyReach campaign"
+    },
+    {
+      "parameters": {
+        "content": "## Reply Detection & Cross-Platform Sync\\n\\n**CRITICAL WORKFLOW - Prevents Spam**\\n\\nThis workflow:\\n1. Checks HeyReach for LinkedIn replies every 15 min\\n2. Checks Instantly for email replies every 15 min\\n3. Updates contact state to REPLIED when detected\\n4. **STOPS outreach on the other platform**\\n\\n**How it prevents spam:**\\n- If someone replies on LinkedIn → Removes them from Instantly\\n- If someone replies on Email → Pauses them in HeyReach\\n\\n**Configuration:**\\n- Runs every 15 minutes (adjust if needed)\\n- Uses both HEYREACH_API_KEY and INSTANTLY_API_KEY\\n\\n**Important:** Test this thoroughly before scaling!",
+        "height": 464,
+        "width": 389
+      },
+      "id": "sticky-note-instructions",
+      "name": "Sticky Note - Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [240, 560]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger (Every 15 min)": {
+      "main": [
+        [
+          {
+            "node": "Get HeyReach Campaigns",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Instantly Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get HeyReach Campaigns": {
+      "main": [
+        [
+          {
+            "node": "Parse LinkedIn Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LinkedIn Replies": {
+      "main": [
+        [
+          {
+            "node": "Merge All Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Instantly Leads": {
+      "main": [
+        [
+          {
+            "node": "Parse Email Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Email Replies": {
+      "main": [
+        [
+          {
+            "node": "Merge All Replies",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge All Replies": {
+      "main": [
+        [
+          {
+            "node": "Get All Contacts from Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Contacts from Sheet": {
+      "main": [
+        [
+          {
+            "node": "Update Replied Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Replied Contacts": {
+      "main": [
+        [
+          {
+            "node": "Save Updated Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Updated Contacts": {
+      "main": [
+        [
+          {
+            "node": "Stop Other Platform Outreach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop Other Platform Outreach": {
+      "main": [
+        [
+          {
+            "node": "If Remove from Instantly",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "If Remove from HeyReach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Remove from Instantly": {
+      "main": [
+        [
+          {
+            "node": "Remove from Instantly",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Remove from HeyReach": {
+      "main": [
+        [
+          {
+            "node": "Pause in HeyReach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2025-12-19T00:00:00.000Z",
+  "versionId": "1"
+}

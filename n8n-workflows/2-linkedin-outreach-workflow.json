@@ -1,0 +1,292 @@
+{
+  "name": "2. LinkedIn Outreach via HeyReach",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger (Hourly)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [250, 300],
+      "notes": "Runs every hour to process LinkedIn outreach"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "lookup",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "get-new-contacts",
+      "name": "Get NEW Contacts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [450, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "filter-new-state",
+              "leftValue": "={{ $json.state }}",
+              "rightValue": "NEW",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-new-state",
+      "name": "Filter: State = NEW",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [650, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.heyreach.io/api/public/list/AddLeadsToListV2",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $env.HEYREACH_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "leads",
+              "value": "={{ [{\"name\": $json.name, \"linkedin_url\": $json.linkedin_url, \"company\": $json.company}] }}"
+            },
+            {
+              "name": "list_id",
+              "value": "={{ $env.HEYREACH_LIST_ID }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "add-to-heyreach-campaign",
+      "name": "Add to HeyReach Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [850, 200],
+      "notes": "Adds contact to HeyReach list/campaign"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Update contact state after adding to HeyReach\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const updatedContact = {\n    ...item.json,\n    state: 'LINKEDIN_SENT',\n    linkedin_sent_at: new Date().toISOString(),\n    heyreach_lead_id: item.json.lead_id || null\n  };\n  \n  output.push({ json: updatedContact });\n}\n\nreturn output;"
+      },
+      "id": "update-state-linkedin-sent",
+      "name": "Update State: LINKEDIN_SENT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "update-google-sheets-linkedin-sent",
+      "name": "Update Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1250, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "lookup",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "get-linkedin-pending-contacts",
+      "name": "Get LINKEDIN_SENT Contacts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Check if enough days have passed to move to email\nconst items = $input.all();\nconst output = [];\nconst linkedinToEmailDays = parseInt(process.env.LINKEDIN_TO_EMAIL_DAYS) || 7;\n\nfor (const item of items) {\n  const contact = item.json;\n  \n  // Skip if not in LINKEDIN_SENT or LINKEDIN_FOLLOWUP_SENT state\n  if (!['LINKEDIN_SENT', 'LINKEDIN_FOLLOWUP_SENT'].includes(contact.state)) {\n    continue;\n  }\n  \n  const sentAt = new Date(contact.linkedin_sent_at);\n  const now = new Date();\n  const daysPassed = (now - sentAt) / (1000 * 60 * 60 * 24);\n  \n  // If enough days passed and no reply, move to email\n  if (daysPassed >= linkedinToEmailDays && !contact.replied_at) {\n    output.push({ \n      json: {\n        ...contact,\n        state: 'LINKEDIN_NO_RESPONSE'\n      }\n    });\n  }\n}\n\nreturn output;"
+      },
+      "id": "check-linkedin-timeout",
+      "name": "Check LinkedIn Timeout",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 400],
+      "notes": "Moves contacts to email if no LinkedIn response after X days"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Contacts!A:Z",
+        "options": {}
+      },
+      "id": "update-to-no-response",
+      "name": "Update to LINKEDIN_NO_RESPONSE",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/email-outreach",
+        "options": {}
+      },
+      "id": "trigger-email-workflow",
+      "name": "Trigger Email Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "content": "## LinkedIn Outreach Workflow\\n\\n**What this does:**\\n1. Gets contacts with state = NEW\\n2. Adds them to HeyReach campaign (connection request)\\n3. Updates state to LINKEDIN_SENT\\n4. Checks for LinkedIn timeouts (move to email after X days)\\n\\n**Configuration:**\\n- Set HEYREACH_API_KEY in environment\\n- Set HEYREACH_LIST_ID for your campaign\\n- Set LINKEDIN_TO_EMAIL_DAYS (default: 7)\\n\\n**Note:** You'll need to create the HeyReach campaign manually with:\\n- Connection request message template\\n- Follow-up message template (sent 2 days after connection)",
+        "height": 464,
+        "width": 389
+      },
+      "id": "sticky-note-instructions",
+      "name": "Sticky Note - Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [240, 560]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger (Hourly)": {
+      "main": [
+        [
+          {
+            "node": "Get NEW Contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get LINKEDIN_SENT Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get NEW Contacts": {
+      "main": [
+        [
+          {
+            "node": "Filter: State = NEW",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter: State = NEW": {
+      "main": [
+        [
+          {
+            "node": "Add to HeyReach Campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to HeyReach Campaign": {
+      "main": [
+        [
+          {
+            "node": "Update State: LINKEDIN_SENT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update State: LINKEDIN_SENT": {
+      "main": [
+        [
+          {
+            "node": "Update Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get LINKEDIN_SENT Contacts": {
+      "main": [
+        [
+          {
+            "node": "Check LinkedIn Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check LinkedIn Timeout": {
+      "main": [
+        [
+          {
+            "node": "Update to LINKEDIN_NO_RESPONSE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update to LINKEDIN_NO_RESPONSE": {
+      "main": [
+        [
+          {
+            "node": "Trigger Email Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2025-12-19T00:00:00.000Z",
+  "versionId": "1"
+}
